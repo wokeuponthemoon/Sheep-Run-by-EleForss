@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Sheep Run 🐑</title>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
+body{background:#172b25;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100vh;height:100dvh;display:flex;
+padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));
+-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+main{flex:1;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center}
+/* всё внутри .stage измеряется в em: JS задаёт font-size пропорционально ширине экрана игры */
+.stage{position:relative;flex:none;width:900px;height:540px;font-size:16px;overflow:hidden;border-radius:1em;border:1px solid #45614e;background:#9bd5e7;isolation:isolate;touch-action:none}
+canvas{width:100%;height:100%;display:block;touch-action:none}
+.hud{position:absolute;top:.75em;z-index:3;color:#17372c;text-shadow:0 1px 2px #fff9;pointer-events:none}
+.hud small{display:block;font-size:.7em;font-weight:900;letter-spacing:.06em}
+.hud strong{font-size:1.6em;font-weight:900;line-height:1.1;font-variant-numeric:tabular-nums}
+.hud-left{left:.9em;display:flex;gap:1.1em}
+.hud-center{left:50%;transform:translateX(-50%);text-align:center}
+.hud-right{right:.75em;width:11em}
+.stamina{background:#ffffffc9;border:1px solid #ffffff99;border-radius:.65em;padding:.45em .6em;color:#17372c;text-shadow:none}
+.stamina.low{animation:pulse .5s infinite alternate}
+@keyframes pulse{to{background:#ffd3cfe0}}
+.stamina-label{display:flex;justify-content:space-between;font-size:.68em;font-weight:900;gap:.3em}
+.bar{height:.5em;background:#234b3544;border-radius:2em;overflow:hidden;margin-top:.35em}
+.fill{height:100%;width:100%;background:#48d17a;transition:width .1s}
+.overlay{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;padding:1em;background:#102a206e}
+.overlay.hide{display:none}
+.overlay-card{width:25em;max-width:92%;padding:1.35em;border-radius:1.25em;background:#f4f8e9f5;color:#1d382b;text-align:center;box-shadow:0 .75em 2.2em #132a2444}
+.lamb{font-size:2.8em;line-height:1.1}
+.overlay-card h2{font-size:2em;font-weight:900;margin:.15em 0}
+.overlay-card p{font-size:.88em;line-height:1.45;margin:.5em 0 1em}
+.stats{font-weight:800;font-size:1em;margin:.4em 0 1em;line-height:1.5}
+.stats:empty{display:none}
+.badge{display:inline-block;background:#ffd84a;color:#5a4300;border-radius:2em;padding:.1em .7em;margin-top:.2em;font-size:.9em}
+.rotate-hint{display:none;font-size:.75em;opacity:.7;margin:-.4em 0 .9em}
+button{border:0;border-radius:.85em;padding:.85em 1.6em;font-size:1.05em;font-weight:850;background:#63d481;color:#173b28;touch-action:manipulation;cursor:pointer;font-family:inherit}
+button:active{transform:scale(.97)}
+.tap-hint{position:absolute;bottom:.7em;left:50%;transform:translateX(-50%);z-index:3;background:#173c2cb8;color:#fff;border-radius:2em;padding:.5em .9em;font-size:.7em;font-weight:850;white-space:nowrap;pointer-events:none;transition:opacity .6s}
+.tap-hint.off{opacity:0}
+@media (orientation:portrait) and (max-width:700px){.rotate-hint{display:block}}
+</style>
+</head>
+<body>
+<main id="main">
+<section class="stage" id="stage">
+<canvas id="game" width="900" height="540" aria-label="Sheep Run game"></canvas>
+<div class="hud hud-left"><div><small>СЧЁТ</small><strong id="score">0</strong></div><div><small>РЕКОРД</small><strong id="best">0</strong></div></div>
+<div class="hud hud-center"><small>СКОРОСТЬ</small><strong id="speed">1.0x</strong></div>
+<div class="hud hud-right"><div class="stamina" id="stamina"><div class="stamina-label"><b>⚡ СТАМИНА</b><b id="staminaText">100%</b></div><div class="bar"><div class="fill" id="staminaFill"></div></div></div></div>
+<div id="overlay" class="overlay"><div class="overlay-card"><div class="lamb">🐑</div><h2 id="overlayTitle">SHEEP RUN</h2><p id="overlayText"></p><div class="stats" id="overlayStats"></div><div class="rotate-hint">📱 Для лучшего вида поверни устройство горизонтально</div><button id="restart">▶ Начать игру</button></div></div>
+<div class="tap-hint off" id="tapHint">ТАП — ПРЫЖОК · ЕЩЁ ТАП — ДВОЙНОЙ ПРЫЖОК</div>
+</section>
+</main>
+<script>
+(()=>{
+'use strict';
+const $=id=>document.getElementById(id);
+const main=$('main'),stage=$('stage'),cv=$('game'),ctx=cv.getContext('2d'),btn=$('restart'),hint=$('tapHint');
+
+/* ───────── Константы мира и баланса (всё в пикселях игрового мира 900×540 и секундах) ───────── */
+const W=900,H=540,G=425,FY=G+4,SX=185,FOOT=38;   // FY — линия копыт, SX — x барашка
+const C={
+  BASE:330,            // базовая скорость, px/с при 1.0x
+  GRAV:2700, V1:960, V2:800,   // гравитация, первый и второй прыжок (px/с)
+  STEP:1/120,          // фиксированный шаг физики
+  DRAIN:4.5,           // расход стамины, %/с на 1.0x
+  GRASS_STAM:13, GRASS_PTS:12,
+  FW:86, FH:72, FHIT:64,       // забор: ширина, высота, высота хитбокса
+  PL:SX-24, PR:SX+32,          // хитбокс барашка по x
+  ARC_P:.4, GROUND_P:.4        // шанс травы дугой над забором / травы на земле
+};
+
+/* ───────── Состояние ───────── */
+let state='menu'; // menu | run | paused | dead | over
+let scale=1;
+let dist=0,pdist=0,h=0,prevH=0,vy=0,grounded=true,jumpsLeft=2,jumpBuf=0,jumpQ=0,spinT=9,sq=0;
+let score=0,best=0,stam=100,speed=1,phase=0,tm=0,dustT=0,cursor=0,newRec=false,shake=0;
+let objects=[],parts=[],texts=[],dead=null;
+try{best=+(localStorage.getItem('sheepRunBest')||0)||0}catch(e){}
+
+/* ───────── Адаптивность: вписываем игру 5:3 в экран, учитываем DPR ───────── */
+function fit(){
+  const r=main.getBoundingClientRect();
+  const w=Math.min(r.width,r.height*W/H,1100); if(w<50)return;
+  const hh=w*H/W;
+  stage.style.width=w+'px';stage.style.height=hh+'px';stage.style.fontSize=(w/56)+'px';
+  const dpr=Math.min(window.devicePixelRatio||1,2.5);
+  const pw=Math.round(w*dpr),ph=Math.round(hh*dpr);
+  if(cv.width!==pw||cv.height!==ph){cv.width=pw;cv.height=ph}
+  scale=pw/W;
+}
+if(window.ResizeObserver)new ResizeObserver(fit).observe(main);
+window.addEventListener('resize',fit);
+window.addEventListener('orientationchange',()=>setTimeout(fit,150));
+if(window.visualViewport)window.visualViewport.addEventListener('resize',fit);
+
+/* ───────── Рисовальные хелперы ───────── */
+const hash=k=>{const s=Math.sin(k*127.1+311.7)*43758.5453;return s-Math.floor(s)};
+function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
+function ell(cx,cy,rx,ry,rot,col){ctx.fillStyle=col;ctx.beginPath();ctx.ellipse(cx,cy,rx,ry,rot||0,0,7);ctx.fill()}
+function circ(cx,cy,r,col){ctx.fillStyle=col;ctx.beginPath();ctx.arc(cx,cy,r,0,7);ctx.fill()}
+
+/* ───────── Барашек ───────── */
+const CURLS=[[-31,-14,13],[-21,-34,14],[-1,-39,15],[20,-37,15],[37,-26,14],[-39,1,13],[-19,7,15],[3,12,15],[25,8,15],[43,-3,12],[-7,-15,17],[16,-17,16]];
+const LEGX=[-27,-13,19,33];
+function ear(ex,ey,ang){ctx.save();ctx.translate(ex,ey+10);ctx.rotate(ang);ell(0,-10,8,17,0,'#e2a193');ell(0,-9,4,11,0,'#f4c6ba');ctx.restore()}
+function drawSheep(px,py,o){
+  const ph=o.ph,air=o.air;
+  ctx.save();ctx.translate(px,py);
+  ctx.translate(0,FOOT);ctx.scale(o.sx,o.sy);ctx.translate(0,-FOOT);          // squash & stretch от копыт
+  ctx.translate(5,-6);ctx.rotate(o.rot);ctx.translate(-5,6);                  // наклон/сальто вокруг тела
+  // ноги (галоп: передняя и задняя пары в противофазе, в прыжке поджимаются)
+  ctx.lineCap='round';
+  for(let i=0;i<4;i++){
+    const lp=ph+(i<2?0:Math.PI*.9)+(i%2)*.55;
+    let fx=LEGX[i]+Math.sin(lp)*13,fy=32-Math.max(0,Math.cos(lp))*10;
+    if(o.dead){fx=LEGX[i]+(i<2?-6:12)+(i%2)*4;fy=20-(i%2)*3}
+    else if(air>0){const ax=LEGX[i]+(i<2?-13:15),ay=i<2?27:(o.vy>0?22:29);fx+=(ax-fx)*air;fy+=(ay-fy)*air}
+    ctx.strokeStyle=i%2===0?'#4b392f':'#5d493e';ctx.lineWidth=8;
+    ctx.beginPath();ctx.moveTo(LEGX[i],12);ctx.lineTo(fx,fy);ctx.stroke();
+    ell(fx+1,fy+2.5,5.5,3.5,0,'#2f2420');
+  }
+  const bob=o.dead?0:(1-air)*-Math.abs(Math.sin(ph))*3.2;
+  ctx.translate(0,bob);
+  // хвостик
+  const tw=o.dead?0:Math.sin(ph)*3;
+  circ(-50,-6+tw,10,'#fffaf0');circ(-56,-9+tw,7,'#fff');
+  // уши
+  const fl=o.dead?0:Math.sin(ph+1)*.16;
+  ear(39,-24,-.55-air*.4+fl);ear(66,-25,.55-air*.9+fl);
+  // пушистое тело
+  ell(5,-9,48,34,0,'#fffaf0');
+  CURLS.forEach(([a,b,r],i)=>{const w=Math.sin(ph*.5+i)*.8;circ(a+w,b+w*.5,r,i%3===0?'#fff':'#fffdf7');ctx.strokeStyle='#ebe6d8';ctx.lineWidth=1;ctx.stroke()});
+  // голова
+  ell(52,-12,22,25,.12,'#d99b8d');ell(60,-4,15,12,.1,'#eab5a8');
+  ell(50,0,6,3.6,0,'rgba(255,110,130,.38)');
+  ctx.lineCap='round';
+  if(o.dead){ctx.strokeStyle='#302a29';ctx.lineWidth=2.4;ctx.beginPath();ctx.moveTo(55,-23);ctx.lineTo(63,-15);ctx.moveTo(63,-23);ctx.lineTo(55,-15);ctx.stroke()}
+  else if(o.blink){ctx.strokeStyle='#302a29';ctx.lineWidth=2.4;ctx.beginPath();ctx.arc(59,-19,4,.15*Math.PI,.85*Math.PI);ctx.stroke()}
+  else{circ(59,-19,4.6,'#2b2524');circ(60.6,-20.8,1.7,'#fff');circ(57.6,-17.2,.9,'#fff')}
+  ell(72,-5,4,3,0,'#76504a');
+  ctx.strokeStyle='#76504a';ctx.lineWidth=1.8;ctx.beginPath();ctx.arc(66,-3,5,.2,1.3);ctx.stroke();
+  // чёлка
+  circ(47,-34,12,'#fffaf0');circ(58,-35,11,'#fffaf0');circ(52,-39,10,'#fff');
+  // капелька пота при усталости
+  if(o.tired){const s=(o.tm*1.5)%1;ctx.globalAlpha=1-s;ctx.fillStyle='#7fd0f5';ctx.beginPath();
+    ctx.moveTo(30,-46+s*12);ctx.quadraticCurveTo(36,-36+s*12,30,-31+s*12);ctx.quadraticCurveTo(24,-36+s*12,30,-46+s*12);ctx.fill();ctx.globalAlpha=1}
+  ctx.restore();
+}
+
+/* ───────── Объекты ───────── */
+function drawFence(x0){
+  const b=FY+2,w=C.FW;
+  ell(x0+w/2,FY+4,w*.55,7,0,'rgba(0,0,0,.14)');
+  for(const px of [x0+4,x0+w-18]){
+    ctx.fillStyle='#8b5a30';rr(px,b-C.FH,14,C.FH,3);ctx.fill();
+    ctx.fillStyle='#ae7640';ctx.fillRect(px+1,b-C.FH+3,5,C.FH-6);
+  }
+  for(const ry of [b-56,b-26]){
+    ctx.fillStyle='#c28a50';rr(x0-4,ry,w+8,13,4);ctx.fill();
+    ctx.fillStyle='#dcab6c';ctx.fillRect(x0-1,ry+1.5,w+2,3);
+    ctx.fillStyle='#9b6a3a';ctx.fillRect(x0-1,ry+9,w+2,2.5);
+    circ(x0+11,ry+6.5,1.5,'#6b4524');circ(x0+w-11,ry+6.5,1.5,'#6b4524');
+  }
+}
+function drawGrass(sx,gh,k){
+  const hi=gh>20;let y=FY-gh;if(hi)y+=Math.sin(tm*4+k)*3;
+  ctx.save();ctx.translate(sx,y);
+  if(hi){const g=ctx.createRadialGradient(0,-4,2,0,-4,26);g.addColorStop(0,'rgba(255,255,170,.55)');g.addColorStop(1,'rgba(255,255,170,0)');ctx.fillStyle=g;ctx.fillRect(-26,-30,52,52)}
+  else ell(0,10,17,7,0,'#8cce4b');
+  ctx.lineCap='round';
+  for(const [col,lw] of [['#278b37',5],['#7fd44e',2]]){
+    ctx.strokeStyle=col;ctx.lineWidth=lw;
+    for(let i=-2;i<=2;i++){ctx.beginPath();ctx.moveTo(i*5,9);ctx.quadraticCurveTo(i*7-5,-7,i*5,-17);ctx.stroke()}
+  }
+  ctx.restore();
+}
+
+/* ───────── Сцена с параллаксом ───────── */
+const hillY=(x,off,base,amp,f1,f2)=>base+Math.sin((x+off)*f1)*amp+Math.sin((x+off)*f2+1.7)*amp*.45;
+function hills(off,col,base,amp,f1,f2){ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(0,H);for(let x=0;x<=W+20;x+=20)ctx.lineTo(x,hillY(x,off,base,amp,f1,f2));ctx.lineTo(W,H);ctx.closePath();ctx.fill()}
+function cloud(x,y,s){ctx.fillStyle='rgba(255,255,255,.93)';ctx.beginPath();ctx.arc(x,y,22*s,0,7);ctx.arc(x+24*s,y-9*s,27*s,0,7);ctx.arc(x+52*s,y,20*s,0,7);ctx.fill();rr(x-22*s,y,96*s,22*s,11*s);ctx.fill()}
+function tree(x,y,s){ctx.fillStyle='#7a5a3a';ctx.fillRect(x-3*s,y-22*s,6*s,24*s);circ(x,y-34*s,16*s,'#5fa458');circ(x-9*s,y-26*s,11*s,'#69b062');circ(x+9*s,y-27*s,11*s,'#69b062')}
+function scenery(d){
+  const sky=ctx.createLinearGradient(0,0,0,G);sky.addColorStop(0,'#7cc8e8');sky.addColorStop(1,'#e6f5d2');ctx.fillStyle=sky;ctx.fillRect(0,0,W,H);
+  circ(760,86,52,'rgba(255,244,190,.3)');circ(760,86,34,'rgba(255,244,190,.95)');
+  const CP=W+240;
+  for(let i=0;i<5;i++){const cx=((i*260-d*.04-tm*10)%CP+CP)%CP-120;cloud(cx,50+(i*37)%70,.75+(i%3)*.25)}
+  hills(d*.06,'#b9dca4',285,22,.006,.015);
+  const o2=d*.18;hills(o2,'#9ccb82',325,18,.009,.021);
+  const P=W+200;
+  for(let k=0;k<8;k++){const tx=((k*170-o2)%P+P)%P-100;tree(tx,hillY(tx,o2,325,18,.009,.021)+4,.8+(k%3)*.18)}
+  // земля
+  ctx.fillStyle='#6fb44c';ctx.fillRect(0,G,W,H-G);
+  const gg=ctx.createLinearGradient(0,G+10,0,H);gg.addColorStop(0,'#a5d56e');gg.addColorStop(1,'#80bf56');ctx.fillStyle=gg;ctx.fillRect(0,G+10,W,H-G-10);
+  ctx.fillStyle='#6fb44c';
+  for(let x=-(d%18);x<W+18;x+=18){ctx.beginPath();ctx.moveTo(x,G+4);ctx.lineTo(x+6,G-7);ctx.lineTo(x+12,G+4);ctx.fill()}
+  ctx.fillStyle='rgba(60,120,40,.07)';
+  for(let k=Math.floor(d/180)-1;k<=Math.floor((d+W)/180)+1;k++){const x0=k*180-d;ctx.beginPath();ctx.moveTo(x0,G+10);ctx.lineTo(x0+70,G+10);ctx.lineTo(x0+40,H);ctx.lineTo(x0-30,H);ctx.fill()}
+  const FL=['#fff','#ffd54a','#ff9ec4','#b9a2ff'];
+  for(let k=Math.floor(d/43)-1;k<=Math.floor((d+W)/43)+1;k++){
+    const sx=k*43-d,yy=G+16+hash(k)*(H-G-28);
+    ctx.strokeStyle='#5fa545';ctx.lineWidth=2;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(sx,yy);ctx.lineTo(sx-4,yy-10);ctx.moveTo(sx+3,yy);ctx.lineTo(sx+6,yy-8);ctx.stroke();
+    if(hash(k+999)>.82){circ(sx+14,yy-5,3.2,FL[(hash(k+5)*4)|0]);circ(sx+14,yy-5,1.3,'#ffd54a')}
+  }
+}
+
+/* ───────── Частицы и плавающий текст ───────── */
+function puff(x,y,n){for(let i=0;i<n;i++)parts.push({x:x+Math.random()*10-5,y,vx:-40-Math.random()*70,vy:-Math.random()*50,g:-10,life:.45,max:.45,r:3+Math.random()*4,col:'#fff',a:.65})}
+function burst(x,y){for(let i=0;i<12;i++)parts.push({x,y,vx:Math.random()*400-200,vy:-Math.random()*320,g:800,life:.6,max:.6,r:2+Math.random()*4,col:i%2?'#45ae49':'#9be15a',a:1})}
+
+/* ───────── Рендер ───────── */
+function render(a){
+  ctx.setTransform(scale,0,0,scale,0,0);
+  if(shake>0){const s=shake*30;ctx.translate((Math.random()-.5)*s,(Math.random()-.5)*s)}
+  const rd=pdist+(dist-pdist)*a;
+  scenery(rd);
+  let px=SX,hh,rot,air,vyv=vy,isDead=false;
+  if(state==='dead'||state==='over'){px=dead.x;hh=dead.h;rot=dead.rot;air=0;isDead=true}
+  else{
+    hh=prevH+(h-prevH)*a;air=Math.min(1,hh/14);
+    if(grounded)rot=Math.sin(phase*2)*.018;
+    else{rot=-Math.max(-.32,Math.min(.32,vy*.00033));
+      if(spinT<.55){const u=spinT/.55,e=u<.5?2*u*u:1-Math.pow(-2*u+2,2)/2;rot-=Math.PI*2*e}}
+  }
+  // тень
+  const sf=1-Math.min(hh,220)/440;
+  ctx.globalAlpha=.22*(1-Math.min(hh,260)/320);ell(px+3,FY+3,44*sf,8*sf,0,'#1c4a22');ctx.globalAlpha=1;
+  // объекты
+  for(let i=0;i<objects.length;i++){const o=objects[i],sx=o.wx-rd;if(sx<-150||sx>W+150)continue;
+    if(o.t==='f')drawFence(sx);else drawGrass(sx,o.gh,i)}
+  // барашек
+  drawSheep(px,FY-FOOT-hh,{ph:phase,air,rot,sx:1-sq*.8,sy:1+sq,vy:vyv,dead:isDead,blink:(tm%3.2)<.12,tired:state==='run'&&stam<25,tm});
+  if(isDead&&dead.reason==='fence'){for(let k=0;k<3;k++){const an=tm*5+k*2.1;circ(px+45+Math.cos(an)*22,FY-FOOT-hh-72+Math.sin(an)*6,4,'#ffd84a')}}
+  // частицы
+  for(const p of parts){ctx.globalAlpha=Math.max(0,p.life/p.max)*p.a;circ(p.x,p.y,p.r,p.col)}ctx.globalAlpha=1;
+  // «+12»
+  ctx.font='900 24px system-ui,sans-serif';ctx.textAlign='center';ctx.lineWidth=5;ctx.lineJoin='round';
+  for(const t of texts){ctx.globalAlpha=Math.max(0,1-t.t/.8);ctx.strokeStyle='#2a7a3a';ctx.strokeText(t.s,t.x,t.y);ctx.fillStyle='#fff';ctx.fillText(t.s,t.x,t.y)}
+  ctx.globalAlpha=1;
+  ui();
+}
+
+/* ───────── Интерфейс ───────── */
+const el={score:$('score'),best:$('best'),speed:$('speed'),st:$('staminaText'),fill:$('staminaFill'),box:$('stamina')};
+const cache={};
+function setT(k,n,v){if(cache[k]!==v){cache[k]=v;n.textContent=v}}
+function ui(){
+  const sc=Math.floor(score),st=Math.ceil(stam);
+  setT('s',el.score,sc);setT('b',el.best,Math.max(best,sc));setT('v',el.speed,speed.toFixed(1)+'x');setT('t',el.st,st+'%');
+  if(cache.w!==st){cache.w=st;el.fill.style.width=stam+'%';el.fill.style.background=stam<25?'#e6534e':'#48d17a';el.box.classList.toggle('low',stam<25&&state==='run')}
+}
+function showOverlay(title,text,button,stats,badge){
+  $('overlayTitle').textContent=title;$('overlayText').textContent=text;btn.textContent=button;
+  const s=$('overlayStats');s.textContent=stats||'';
+  if(badge){const b=document.createElement('div');b.className='badge';b.textContent='🏆 Новый рекорд!';s.appendChild(document.createElement('br'));s.appendChild(b)}
+  $('overlay').classList.remove('hide');hint.classList.add('off');
+}
+function hideOverlay(){$('overlay').classList.add('hide')}
+
+/* ───────── Игровая логика ───────── */
+function tryJump(){
+  if(jumpsLeft===2){vy=C.V1;grounded=false;sq=.16;puff(SX-10,FY-2,3)}
+  else if(jumpsLeft===1){vy=C.V2;spinT=0;sq=.1}
+  else{jumpBuf=.12;return}            // нет прыжков — запоминаем тап на 120 мс (буфер приземления)
+  jumpsLeft--;jumpBuf=0;hint.classList.add('off');
+}
+function land(){h=0;vy=0;grounded=true;jumpsLeft=2;sq=-.2;spinT=9;puff(SX,FY-2,6);if(jumpBuf>0){jumpBuf=0;tryJump()}}
+
+function generate(){
+  const FW=C.FW,GAP2=48;
+  const wide=score>120&&Math.random()<.22;      // двойной забор: нужен двойной прыжок
+  const x0=cursor;
+  objects.push({t:'f',wx:x0});let end=x0+FW;
+  if(wide){objects.push({t:'f',wx:x0+FW+GAP2});end=x0+FW*2+GAP2}
+  const wd=end-x0;
+  if(Math.random()<C.ARC_P){const n=wide?5:3;for(let i=0;i<n;i++){const u=i/(n-1);objects.push({t:'g',wx:x0+wd*(.15+.7*u),gh:(wide?150:118)+32*Math.sin(Math.PI*u)})}}
+  // дистанция до следующего препятствия: считаем во времени, чтобы успеть приземлиться и снова прыгнуть
+  const gap=(1.0+Math.random()*.6+(wide?.15:0))*C.BASE*speed;
+  if(Math.random()<C.GROUND_P){const n=2+((Math.random()*3)|0),cx=end+gap*.5-(n-1)*23;for(let i=0;i<n;i++)objects.push({t:'g',wx:cx+i*46,gh:12})}
+  cursor=end+gap;
+}
+
+function die(reason){
+  state='dead';newRec=Math.floor(score)>best;
+  if(newRec){best=Math.floor(score);try{localStorage.setItem('sheepRunBest',best)}catch(e){}}
+  const f=reason==='fence';
+  dead={t:0,x:SX,h:h,vy:f?700:320,vx:f?-300:-140,rot:0,reason};
+  if(f){shake=.25;puff(SX+30,FY-20,8)}
+  jumpQ=0;
+}
+function runStep(dt){
+  speed=1+1.8*(1-Math.exp(-score/700));
+  const v=C.BASE*speed;
+  if(jumpBuf>0)jumpBuf-=dt;
+  if(jumpQ>0){jumpQ--;tryJump()}
+  if(!grounded){vy-=C.GRAV*dt;h+=vy*dt;if(h<=0)land()}
+  if(spinT<.55)spinT+=dt;
+  sq*=Math.exp(-14*dt);
+  dist+=v*dt;score+=10*speed*dt;stam-=C.DRAIN*speed*dt;
+  phase+=dt*(grounded?10+3*speed:4);
+  if(grounded){dustT-=dt;if(dustT<=0){dustT=.11;puff(SX-34,FY-2,1)}}
+  while(cursor<dist+W+80)generate();
+  for(let i=0;i<objects.length;i++){
+    const o=objects[i],sx=o.wx-dist;
+    if(o.t==='f'){
+      if(sx+C.FW-6>C.PL&&sx+6<C.PR&&h<C.FHIT){die('fence');return}
+    }else if(!o.got&&sx>C.PL-14&&sx<C.PR+14&&o.gh>=h-30&&o.gh<=h+70){
+      o.got=true;stam=Math.min(100,stam+C.GRASS_STAM);score+=C.GRASS_PTS;
+      burst(SX+20,FY-o.gh);texts.push({x:SX+20,y:FY-o.gh-24,t:0,s:'+'+C.GRASS_PTS});
+    }
+  }
+  objects=objects.filter(o=>!o.got&&o.wx-dist>-160);
+  if(stam<=0){stam=0;die('tired')}
+}
+function deadStep(dt){
+  dead.t+=dt;dead.x+=dead.vx*dt;dead.vx*=Math.exp(-3*dt);
+  dead.vy-=C.GRAV*dt;dead.h+=dead.vy*dt;
+  if(dead.h<=0){dead.h=0;dead.vy=Math.abs(dead.vy)>150?Math.abs(dead.vy)*.35:0}
+  dead.rot+=(-1.45-dead.rot)*Math.min(1,dt*(dead.reason==='fence'?5:2.5));
+  if(dead.t>.95){
+    state='over';
+    const m=dead.reason==='fence'?'Барашек врезался в забор!':'Барашек выбился из сил!';
+    showOverlay('ИГРА ОКОНЧЕНА',m,'🔄 Играть ещё','Счёт: '+Math.floor(score)+'  ·  Рекорд: '+best,newRec);
+  }
+}
+function fx(dt){
+  for(const p of parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=p.g*dt;p.life-=dt}
+  parts=parts.filter(p=>p.life>0);
+  for(const t of texts){t.t+=dt;t.y-=50*dt}
+  texts=texts.filter(t=>t.t<.8);
+}
+function update(dt){
+  if(state==='paused')return;
+  tm+=dt;if(shake>0)shake=Math.max(0,shake-dt);
+  if(state==='menu'){dist+=100*dt;phase+=dt*11}
+  else if(state==='run')runStep(dt);
+  else if(state==='dead')deadStep(dt);
+  fx(dt);
+}
+
+function begin(){
+  dist=pdist=0;h=prevH=0;vy=0;grounded=true;jumpsLeft=2;jumpBuf=0;jumpQ=0;spinT=9;sq=0;
+  score=0;stam=100;speed=1;phase=0;newRec=false;shake=0;objects=[];parts=[];texts=[];dead=null;cursor=1150;
+  state='run';hideOverlay();hint.classList.remove('off');setTimeout(()=>hint.classList.add('off'),4500);
+}
+function pause(){if(state==='run'){state='paused';jumpQ=0;showOverlay('ПАУЗА','Игра остановлена.','▶ Продолжить','')}}
+function startOrResume(){
+  btn.blur();
+  if(state==='paused'){state='run';hideOverlay()}
+  else if(state==='menu'||state==='over')begin();
+}
+
+/* ───────── Ввод: единственный источник прыжка — pointerdown по игровому полю ───────── */
+function press(e){if(e.cancelable)e.preventDefault();if(state==='run')jumpQ++}
+if(window.PointerEvent)stage.addEventListener('pointerdown',e=>{if(e.target.closest('button'))return;press(e)},{passive:false});
+else{stage.addEventListener('touchstart',e=>{if(e.target.closest('button'))return;press(e)},{passive:false});stage.addEventListener('mousedown',e=>{if(!e.target.closest('button'))press(e)})}
+stage.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
+stage.addEventListener('contextmenu',e=>e.preventDefault());
+['gesturestart','gesturechange','dblclick'].forEach(n=>document.addEventListener(n,e=>e.preventDefault()));
+btn.addEventListener('click',startOrResume);
+window.addEventListener('keydown',e=>{
+  if(e.repeat)return;
+  if(['Space','ArrowUp','KeyW'].includes(e.code)){
+    if(state==='run'){e.preventDefault();jumpQ++}
+    else if(e.code==='Space'&&e.target!==btn){e.preventDefault();startOrResume()}
+  }else if(e.code==='Enter'&&e.target!==btn&&state!=='run'&&state!=='dead'){startOrResume()}
+  else if(e.code==='KeyP'||e.code==='Escape')pause();
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+window.addEventListener('blur',pause);
+
+/* ───────── Главный цикл: фиксированный шаг + интерполяция отрисовки ───────── */
+let lastT=0,acc=0;
+function frame(t){
+  requestAnimationFrame(frame);
+  const dt=Math.min(.1,(t-lastT)/1000||0);lastT=t;acc+=dt;
+  let n=0;
+  while(acc>=C.STEP&&n<20){pdist=dist;prevH=h;update(C.STEP);acc-=C.STEP;n++}
+  if(n>=20)acc=0;
+  render(state==='paused'?1:acc/C.STEP);
+}
+fit();
+showOverlay('SHEEP RUN','Тапай по игровому полю, чтобы прыгать. Второй тап в воздухе — двойной прыжок! Собирай траву и избегай заборов.','▶ Начать игру','');
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
